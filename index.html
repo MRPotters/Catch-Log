@@ -987,7 +987,36 @@ const fmtDay = t => new Date(t).toLocaleDateString('en-NZ', { weekday: 'short', 
 
 // Group catches into trips. A catch belongs to its logged trip, or to any logged trip whose
 // start–end covers its time; otherwise it goes into a day group for the date it was caught.
+// Catches with no trip join the trip whose start–end covers their time (a real trip before a
+// whole-day one). If a linked catch is later moved outside that trip, it's unlinked and re-matched.
+function tripFor(c, trips) {
+  const cover = trips.filter(t => c.time >= t.start && c.time <= (t.end || (trip && trip.id === t.id ? Date.now() : t.start)));
+  cover.sort((a, b) => (!!a.auto - !!b.auto) || ((a.end || Date.now()) - a.start) - ((b.end || Date.now()) - b.start));
+  return cover[0] || null;
+}
+let linking = false;
+async function linkCatches() {
+  if (linking) return false;
+  linking = true;
+  try {
+    const trips = await all('trips'), byId = new Map(trips.map(t => [t.id, t]));
+    let changed = false;
+    for (const c of await all('catches')) {
+      if (c.timeUnknown) continue;
+      if (c.tripId && c.autoLinked) {
+        const t = byId.get(c.tripId);
+        if (!t || c.time < t.start || c.time > (t.end || Date.now())) { c.tripId = null; delete c.autoLinked; changed = true; await put('catches', c); }
+      }
+      if (c.tripId) continue;
+      const t = tripFor(c, trips);
+      if (t) { c.tripId = t.id; c.autoLinked = true; await put('catches', c); changed = true; }
+    }
+    return changed;
+  } finally { linking = false; }
+}
+
 async function renderList() {
+  await linkCatches();
   renderBoard();
   const cs = (await all('catches')).sort((a, b) => b.time - a.time);
   const trips = await all('trips');
